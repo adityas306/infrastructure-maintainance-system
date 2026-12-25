@@ -85,6 +85,7 @@ app.use("/api/assets", require("./routes/assetRoutes"));
 app.use("/api/tickets", require("./routes/ticketRoutes"));
 app.use("/api/users", require("./routes/userRoutes"));
 app.use("/api/dashboard", require("./routes/dashboardRoutes"));
+app.use( "/api/notifications",  require("./routes/notificationRoutes"));
 
 /* =========================
    ERROR HANDLER

@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import api from "../api";
+import RatingModal from "../components/RatingModal";
 import "./Tickets.css";
 
 export default function Tickets({ user }) {
@@ -11,6 +13,9 @@ export default function Tickets({ user }) {
 
   const [loading, setLoading] = useState(true);
 
+  const location = useLocation();
+  const navigate = useNavigate();
+
   // View Ticket modal
   const [viewTicket, setViewTicket] = useState(null);
 
@@ -20,6 +25,9 @@ export default function Tickets({ user }) {
   const [repairNote, setRepairNote] = useState("");
   const [afterRepairImage, setAfterRepairImage] = useState(null);
   const [repairLoading, setRepairLoading] = useState(false);
+
+  // Rating modal
+  const [ratingTicket, setRatingTicket] = useState(null);
 
   async function load() {
     try {
@@ -45,6 +53,43 @@ export default function Tickets({ user }) {
   useEffect(() => {
     load();
   }, [user.role]);
+
+  // Automatically open rating modal from notification
+  useEffect(() => {
+    const ticketId = location.state?.openRatingTicketId;
+
+    if (!ticketId || loading) return;
+
+    const ticket = tickets.find(
+      (item) => String(item._id) === String(ticketId)
+    );
+
+    if (!ticket) {
+      alert("Related ticket not found.");
+    } else if (user.role !== "user") {
+      alert("Only the original reporter can rate this ticket.");
+    } else if (ticket.status !== "RESOLVED") {
+      alert("This ticket is not resolved yet.");
+    } else if (ticket.rating?.stars) {
+      alert("You have already rated this ticket.");
+    } else {
+      setRatingTicket(ticket);
+    }
+
+    // Clear navigation state after handling
+    navigate(location.pathname, {
+      replace: true,
+      state: null
+    });
+
+  }, [
+    tickets,
+    loading,
+    location.state,
+    location.pathname,
+    navigate,
+    user.role
+  ]);
 
   /* =====================================================
      ADMIN ASSIGN
@@ -129,9 +174,7 @@ export default function Tickets({ user }) {
     if (!repairTicket) return;
 
     if (!afterRepairImage) {
-      alert(
-        "After-repair image is required."
-      );
+      alert("After-repair image is required.");
       return;
     }
 
@@ -140,20 +183,9 @@ export default function Tickets({ user }) {
 
       const formData = new FormData();
 
-      formData.append(
-        "repairDate",
-        repairDate
-      );
-
-      formData.append(
-        "repairNote",
-        repairNote.trim()
-      );
-
-      formData.append(
-        "afterRepairImage",
-        afterRepairImage
-      );
+      formData.append("repairDate", repairDate);
+      formData.append("repairNote", repairNote.trim());
+      formData.append("afterRepairImage", afterRepairImage);
 
       await api.put(
         `/tickets/${repairTicket._id}/repair`,
@@ -163,9 +195,7 @@ export default function Tickets({ user }) {
       closeRepair();
       await load();
 
-      alert(
-        "Repair completed successfully."
-      );
+      alert("Repair completed successfully.");
     } catch (e) {
       alert(
         e.response?.data?.message ||
@@ -177,35 +207,46 @@ export default function Tickets({ user }) {
   }
 
   /* =====================================================
+     RATING MODAL
+     ===================================================== */
+
+  function openRating(ticket) {
+    setRatingTicket(ticket);
+  }
+
+  function closeRating() {
+    setRatingTicket(null);
+  }
+
+  async function handleRatingSuccess() {
+    setRatingTicket(null);
+    await load();
+  }
+
+  /* =====================================================
      DATE FORMAT
      ===================================================== */
 
   function formatDate(date) {
     if (!date) return "—";
 
-    return new Date(date).toLocaleString(
-      "en-IN",
-      {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit"
-      }
-    );
+    return new Date(date).toLocaleString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
   }
 
   function formatDateOnly(date) {
     if (!date) return "—";
 
-    return new Date(date).toLocaleDateString(
-      "en-IN",
-      {
-        day: "2-digit",
-        month: "short",
-        year: "numeric"
-      }
-    );
+    return new Date(date).toLocaleDateString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric"
+    });
   }
 
   /* =====================================================
@@ -225,31 +266,23 @@ export default function Tickets({ user }) {
   return (
     <div className="tickets-page">
 
-      {/* =================================================
-          HEADER
-          ================================================= */}
+      {/* HEADER */}
 
       <div className="tickets-header">
         <div>
           <h1>Maintenance Tickets</h1>
           <p>
-            Manage reported faults, assignments and
-            repairs.
+            Manage reported faults, assignments and repairs.
           </p>
         </div>
 
         <div className="ticket-count">
           {tickets.length}{" "}
-          {tickets.length === 1
-            ? "Ticket"
-            : "Tickets"}
+          {tickets.length === 1 ? "Ticket" : "Tickets"}
         </div>
       </div>
 
-
-      {/* =================================================
-          EMPTY STATE
-          ================================================= */}
+      {/* EMPTY STATE */}
 
       {!tickets.length ? (
         <div className="ticket-empty card">
@@ -264,32 +297,22 @@ export default function Tickets({ user }) {
         </div>
       ) : (
 
-        /* =================================================
-           TICKET GRID
-           ================================================= */
+        /* TICKET GRID */
 
         <div className="tickets-grid">
 
           {tickets.map((t) => {
-
             const late =
               t.slaDeadline &&
-              new Date(t.slaDeadline) <
-                new Date() &&
-              !["RESOLVED", "CLOSED"].includes(
-                t.status
-              );
+              new Date(t.slaDeadline) < new Date() &&
+              !["RESOLVED", "CLOSED"].includes(t.status);
 
             return (
-              <div
-                className="ticket-card"
-                key={t._id}
-              >
+              <div className="ticket-card" key={t._id}>
 
                 {/* TOP */}
 
                 <div className="ticket-card-top">
-
                   <div>
                     <h3>{t.title}</h3>
 
@@ -303,23 +326,17 @@ export default function Tickets({ user }) {
                   >
                     {t.priority}
                   </span>
-
                 </div>
-
 
                 {/* IMAGE */}
 
                 {t.proofImage && (
                   <div className="ticket-image">
-                    <img
-                      src={t.proofImage}
-                      alt="Fault"
-                    />
+                    <img src={t.proofImage} alt="Fault" />
                   </div>
                 )}
 
-
-                {/* ASSET */}
+                {/* ASSET AND DETAILS */}
 
                 <div className="ticket-info">
 
@@ -335,28 +352,18 @@ export default function Tickets({ user }) {
                     </p>
                   </div>
 
-
-                  {/* DESCRIPTION */}
-
                   <div className="ticket-description">
                     <span>DESCRIPTION</span>
 
-                    <p>
-                      {t.description}
-                    </p>
+                    <p>{t.description}</p>
                   </div>
 
-
-                  {/* DETAILS */}
-
                   <div className="ticket-meta">
-
                     <div>
                       <span>TECHNICIAN</span>
 
                       <strong>
-                        {t.technician?.name ||
-                          "Not assigned"}
+                        {t.technician?.name || "Not assigned"}
                       </strong>
                     </div>
 
@@ -366,83 +373,55 @@ export default function Tickets({ user }) {
                       <strong
                         className={`status-${t.status.toLowerCase()}`}
                       >
-                        {t.status.replace(
-                          "_",
-                          " "
-                        )}
+                        {t.status.replace("_", " ")}
                       </strong>
                     </div>
-
                   </div>
-
 
                   {/* SLA */}
 
-                  <div
-                    className={`ticket-sla ${
-                      late ? "sla-late" : ""
-                    }`}
-                  >
+                  <div className={`ticket-sla ${late ? "sla-late" : ""}`}>
                     <span>SLA</span>
 
                     <strong>
                       {t.slaDeadline
-                        ? formatDate(
-                            t.slaDeadline
-                          )
+                        ? formatDate(t.slaDeadline)
                         : "—"}
                     </strong>
 
                     {late && (
-                      <small>
-                        SLA BREACHED
-                      </small>
+                      <small>SLA BREACHED</small>
                     )}
                   </div>
-
 
                   {/* ASSIGNMENT */}
 
                   {t.assignmentStatus && (
                     <div className="assignment-status">
-                      <span>
-                        ASSIGNMENT
-                      </span>
+                      <span>ASSIGNMENT</span>
 
-                      <strong>
-                        {t.assignmentStatus}
-                      </strong>
+                      <strong>{t.assignmentStatus}</strong>
 
                       {t.refusalReason && (
-                        <p>
-                          {t.refusalReason}
-                        </p>
+                        <p>{t.refusalReason}</p>
                       )}
                     </div>
                   )}
 
                 </div>
 
-
                 {/* ADMIN ASSIGN */}
 
                 {user.role === "admin" &&
-                  ![
-                    "RESOLVED",
-                    "CLOSED"
-                  ].includes(t.status) && (
-
+                  !["RESOLVED", "CLOSED"].includes(t.status) && (
                     <div className="ticket-actions admin-actions">
 
                       <select
-                        value={
-                          selected[t._id] || ""
-                        }
+                        value={selected[t._id] || ""}
                         onChange={(e) =>
                           setSelected({
                             ...selected,
-                            [t._id]:
-                              e.target.value
+                            [t._id]: e.target.value
                           })
                         }
                       >
@@ -451,25 +430,17 @@ export default function Tickets({ user }) {
                         </option>
 
                         {techs.map((x) => (
-                          <option
-                            key={x._id}
-                            value={x._id}
-                          >
+                          <option key={x._id} value={x._id}>
                             {x.name} — {x.email}
                           </option>
                         ))}
                       </select>
 
                       <button
-                        onClick={() =>
-                          assign(t._id)
-                        }
-                        disabled={
-                          !selected[t._id]
-                        }
+                        onClick={() => assign(t._id)}
+                        disabled={!selected[t._id]}
                       >
-                        {t.assignmentStatus ===
-                        "REFUSED"
+                        {t.assignmentStatus === "REFUSED"
                           ? "Reassign"
                           : "Assign"}
                       </button>
@@ -477,55 +448,34 @@ export default function Tickets({ user }) {
                     </div>
                   )}
 
-
                 {/* TECHNICIAN ACCEPT / REFUSE */}
 
                 {user.role === "technician" &&
                   t.status === "ASSIGNED" &&
-                  String(
-                    t.technician?._id
-                  ) === String(user.id) && (
-
+                  String(t.technician?._id) === String(user.id) && (
                     <div className="ticket-actions technician-response">
 
                       <button
-                        onClick={() =>
-                          respond(
-                            t._id,
-                            "ACCEPT"
-                          )
-                        }
+                        onClick={() => respond(t._id, "ACCEPT")}
                       >
                         Accept Assignment
                       </button>
 
                       <input
                         placeholder="Reason for refusal"
-                        value={
-                          refusal[t._id] || ""
-                        }
+                        value={refusal[t._id] || ""}
                         onChange={(e) =>
                           setRefusal({
                             ...refusal,
-                            [t._id]:
-                              e.target.value
+                            [t._id]: e.target.value
                           })
                         }
                       />
 
                       <button
                         className="danger"
-                        onClick={() =>
-                          respond(
-                            t._id,
-                            "REFUSE"
-                          )
-                        }
-                        disabled={
-                          !refusal[
-                            t._id
-                          ]?.trim()
-                        }
+                        onClick={() => respond(t._id, "REFUSE")}
+                        disabled={!refusal[t._id]?.trim()}
                       >
                         Refuse
                       </button>
@@ -533,17 +483,46 @@ export default function Tickets({ user }) {
                     </div>
                   )}
 
-
                 {/* VIEW BUTTON */}
 
                 <button
                   className="view-ticket-btn"
-                  onClick={() =>
-                    setViewTicket(t)
-                  }
+                  onClick={() => setViewTicket(t)}
                 >
                   View Ticket →
                 </button>
+
+                {/* USER RATING BUTTON */}
+
+                {user.role === "user" &&
+                  t.status === "RESOLVED" && (
+                    <div className="ticket-rating-action">
+
+                      {t.rating?.stars ? (
+                        <div className="ticket-rating-submitted">
+                          <span>YOUR RATING</span>
+
+                          <strong>
+                            {"★".repeat(t.rating.stars)}
+                            {"☆".repeat(5 - t.rating.stars)}
+                          </strong>
+
+                          <small>
+                            Thank you for your feedback!
+                          </small>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="rating-open-btn"
+                          onClick={() => openRating(t)}
+                        >
+                          ★ Rate Service
+                        </button>
+                      )}
+
+                    </div>
+                  )}
 
               </div>
             );
@@ -552,50 +531,32 @@ export default function Tickets({ user }) {
         </div>
       )}
 
-
-      {/* =================================================
-          VIEW TICKET MODAL
-          ================================================= */}
+      {/* VIEW TICKET MODAL */}
 
       {viewTicket && (
-
         <div
           className="ticket-modal-overlay"
-          onClick={() =>
-            setViewTicket(null)
-          }
+          onClick={() => setViewTicket(null)}
         >
-
           <div
             className="ticket-modal"
-            onClick={(e) =>
-              e.stopPropagation()
-            }
+            onClick={(e) => e.stopPropagation()}
           >
 
             <button
               className="ticket-modal-close"
-              onClick={() =>
-                setViewTicket(null)
-              }
+              onClick={() => setViewTicket(null)}
             >
               ×
             </button>
 
-
             <div className="modal-header">
-
               <div>
                 <span className="modal-ticket-id">
-                  #
-                  {viewTicket._id
-                    .slice(-6)
-                    .toUpperCase()}
+                  #{viewTicket._id.slice(-6).toUpperCase()}
                 </span>
 
-                <h2>
-                  {viewTicket.title}
-                </h2>
+                <h2>{viewTicket.title}</h2>
               </div>
 
               <span
@@ -603,23 +564,18 @@ export default function Tickets({ user }) {
               >
                 {viewTicket.priority}
               </span>
-
             </div>
-
 
             <div className="modal-main">
 
               {/* IMAGE */}
 
               <div className="modal-image-section">
-
                 <h4>Fault Image</h4>
 
                 {viewTicket.proofImage ? (
                   <img
-                    src={
-                      viewTicket.proofImage
-                    }
+                    src={viewTicket.proofImage}
                     alt="Fault"
                   />
                 ) : (
@@ -627,9 +583,7 @@ export default function Tickets({ user }) {
                     No image available
                   </div>
                 )}
-
               </div>
-
 
               {/* DETAILS */}
 
@@ -639,105 +593,65 @@ export default function Tickets({ user }) {
                   <span>Asset</span>
 
                   <strong>
-                    {viewTicket.asset
-                      ?.assetCode || "—"}
+                    {viewTicket.asset?.assetCode || "—"}
                   </strong>
 
                   <p>
-                    {viewTicket.asset
-                      ?.name || "—"}
+                    {viewTicket.asset?.name || "—"}
                   </p>
                 </div>
-
 
                 <div>
                   <span>Location</span>
-
-                  <p>
-                    {viewTicket.asset
-                      ?.locationName || "—"}
-                  </p>
+                  <p>{viewTicket.asset?.locationName || "—"}</p>
                 </div>
-
 
                 <div>
                   <span>Reported By</span>
-
-                  <p>
-                    {viewTicket.reportedBy
-                      ?.name || "—"}
-                  </p>
+                  <p>{viewTicket.reportedBy?.name || "—"}</p>
                 </div>
-
 
                 <div>
                   <span>Technician</span>
-
                   <p>
-                    {viewTicket.technician
-                      ?.name ||
-                      "Not assigned"}
+                    {viewTicket.technician?.name || "Not assigned"}
                   </p>
                 </div>
-
 
                 <div>
                   <span>Status</span>
 
                   <strong>
-                    {viewTicket.status.replace(
-                      "_",
-                      " "
-                    )}
+                    {viewTicket.status.replace("_", " ")}
                   </strong>
                 </div>
 
-
                 <div>
                   <span>Reported On</span>
-
-                  <p>
-                    {formatDate(
-                      viewTicket.createdAt
-                    )}
-                  </p>
+                  <p>{formatDate(viewTicket.createdAt)}</p>
                 </div>
 
               </div>
-
             </div>
-
 
             {/* DESCRIPTION */}
 
             <div className="modal-description">
-
               <span>Description</span>
-
-              <p>
-                {viewTicket.description}
-              </p>
-
+              <p>{viewTicket.description}</p>
             </div>
-
 
             {/* RESOLVED REPAIR DETAILS */}
 
-            {viewTicket.status ===
-              "RESOLVED" && (
-
+            {viewTicket.status === "RESOLVED" && (
               <div className="completed-repair">
 
-                <h3>
-                  Repair Completed
-                </h3>
+                <h3>Repair Completed</h3>
 
                 <div className="repair-images">
 
                   <div>
-                    <span>
-                      Before Repair
-                    </span>
+                    <span>Before Repair</span>
 
                     <img
                       src={
@@ -748,17 +662,12 @@ export default function Tickets({ user }) {
                     />
                   </div>
 
-
                   <div>
-                    <span>
-                      After Repair
-                    </span>
+                    <span>After Repair</span>
 
                     {viewTicket.afterRepairImage ? (
                       <img
-                        src={
-                          viewTicket.afterRepairImage
-                        }
+                        src={viewTicket.afterRepairImage}
                         alt="After repair"
                       />
                     ) : (
@@ -770,48 +679,53 @@ export default function Tickets({ user }) {
 
                 </div>
 
-
                 <div className="repair-details">
 
                   <p>
                     <b>Repair Date:</b>{" "}
-                    {formatDateOnly(
-                      viewTicket.repairDate
-                    )}
+                    {formatDateOnly(viewTicket.repairDate)}
                   </p>
 
                   <p>
                     <b>Repair Note:</b>{" "}
-                    {viewTicket.repairNote ||
-                      "No repair note"}
+                    {viewTicket.repairNote || "No repair note"}
                   </p>
 
                 </div>
 
+                {/* EXISTING RATING */}
+
+                {viewTicket.rating?.stars && (
+                  <div className="ticket-rating-submitted">
+
+                    <span>USER RATING</span>
+
+                    <strong>
+                      {"★".repeat(viewTicket.rating.stars)}
+                      {"☆".repeat(5 - viewTicket.rating.stars)}
+                    </strong>
+
+                    {viewTicket.rating.feedback && (
+                      <p>{viewTicket.rating.feedback}</p>
+                    )}
+
+                  </div>
+                )}
+
               </div>
             )}
-
 
             {/* REPAIR BUTTON */}
 
             {user.role === "technician" &&
-              String(
-                viewTicket.technician?._id
-              ) === String(user.id) &&
-              viewTicket.assignmentStatus ===
-                "ACCEPTED" &&
-              viewTicket.status ===
-                "IN_PROGRESS" && (
-
+              String(viewTicket.technician?._id) === String(user.id) &&
+              viewTicket.assignmentStatus === "ACCEPTED" &&
+              viewTicket.status === "IN_PROGRESS" && (
                 <div className="modal-footer">
 
                   <button
                     className="repair-btn"
-                    onClick={() =>
-                      openRepair(
-                        viewTicket
-                      )
-                    }
+                    onClick={() => openRepair(viewTicket)}
                   >
                     🔧 Repair Ticket
                   </button>
@@ -820,17 +734,12 @@ export default function Tickets({ user }) {
               )}
 
           </div>
-
         </div>
       )}
 
-
-      {/* =================================================
-          REPAIR MODAL
-          ================================================= */}
+      {/* REPAIR MODAL */}
 
       {repairTicket && (
-
         <div
           className="ticket-modal-overlay"
           onClick={() => {
@@ -839,12 +748,9 @@ export default function Tickets({ user }) {
             }
           }}
         >
-
           <div
             className="repair-modal"
-            onClick={(e) =>
-              e.stopPropagation()
-            }
+            onClick={(e) => e.stopPropagation()}
           >
 
             <button
@@ -855,42 +761,27 @@ export default function Tickets({ user }) {
               ×
             </button>
 
-
             <div className="modal-header">
-
               <div>
                 <span className="modal-ticket-id">
                   Repair Ticket
                 </span>
 
-                <h2>
-                  {repairTicket.title}
-                </h2>
+                <h2>{repairTicket.title}</h2>
               </div>
-
             </div>
-
 
             {/* REPAIR DATE */}
 
             <div className="repair-form-group">
-
-              <label>
-                Repair Date
-              </label>
+              <label>Repair Date</label>
 
               <input
                 type="date"
                 value={repairDate}
-                onChange={(e) =>
-                  setRepairDate(
-                    e.target.value
-                  )
-                }
+                onChange={(e) => setRepairDate(e.target.value)}
               />
-
             </div>
-
 
             {/* BEFORE / AFTER */}
 
@@ -901,22 +792,14 @@ export default function Tickets({ user }) {
               <div className="repair-image-box">
 
                 <div className="repair-image-heading">
-                  <span>
-                    BEFORE REPAIR
-                  </span>
-
-                  <small>
-                    User fault image
-                  </small>
+                  <span>BEFORE REPAIR</span>
+                  <small>User fault image</small>
                 </div>
 
                 <div className="repair-preview">
-
                   {repairTicket.proofImage ? (
                     <img
-                      src={
-                        repairTicket.proofImage
-                      }
+                      src={repairTicket.proofImage}
                       alt="Before repair"
                     />
                   ) : (
@@ -924,41 +807,30 @@ export default function Tickets({ user }) {
                       No image available
                     </div>
                   )}
-
                 </div>
 
               </div>
-
 
               {/* AFTER */}
 
               <div className="repair-image-box">
 
                 <div className="repair-image-heading">
-                  <span>
-                    AFTER REPAIR
-                  </span>
-
-                  <small>
-                    Technician upload *
-                  </small>
+                  <span>AFTER REPAIR</span>
+                  <small>Technician upload *</small>
                 </div>
 
                 <div className="repair-preview after-preview">
 
                   {afterRepairImage ? (
                     <img
-                      src={URL.createObjectURL(
-                        afterRepairImage
-                      )}
+                      src={URL.createObjectURL(afterRepairImage)}
                       alt="After repair preview"
                     />
                   ) : (
                     <label className="after-upload">
 
-                      <span>
-                        📷
-                      </span>
+                      <span>📷</span>
 
                       <strong>
                         Upload repaired image
@@ -973,8 +845,7 @@ export default function Tickets({ user }) {
                         accept="image/*"
                         onChange={(e) =>
                           setAfterRepairImage(
-                            e.target.files?.[0] ||
-                              null
+                            e.target.files?.[0] || null
                           )
                         }
                       />
@@ -988,9 +859,7 @@ export default function Tickets({ user }) {
                   <button
                     type="button"
                     className="remove-image-btn"
-                    onClick={() =>
-                      setAfterRepairImage(null)
-                    }
+                    onClick={() => setAfterRepairImage(null)}
                   >
                     Remove image
                   </button>
@@ -1000,28 +869,18 @@ export default function Tickets({ user }) {
 
             </div>
 
-
             {/* REPAIR NOTE */}
 
             <div className="repair-form-group">
-
-              <label>
-                Repair Note
-              </label>
+              <label>Repair Note</label>
 
               <textarea
                 value={repairNote}
-                onChange={(e) =>
-                  setRepairNote(
-                    e.target.value
-                  )
-                }
+                onChange={(e) => setRepairNote(e.target.value)}
                 placeholder="Describe what was repaired..."
                 rows="4"
               />
-
             </div>
-
 
             {/* COMPLETE */}
 
@@ -1030,10 +889,7 @@ export default function Tickets({ user }) {
               <button
                 className="repair-btn"
                 onClick={completeRepair}
-                disabled={
-                  repairLoading ||
-                  !afterRepairImage
-                }
+                disabled={repairLoading || !afterRepairImage}
               >
                 {repairLoading
                   ? "Completing Repair..."
@@ -1043,9 +899,17 @@ export default function Tickets({ user }) {
             </div>
 
           </div>
-
         </div>
       )}
+
+      {/* RATING MODAL */}
+
+      <RatingModal
+        isOpen={!!ratingTicket}
+        ticket={ratingTicket}
+        onClose={closeRating}
+        onSuccess={handleRatingSuccess}
+      />
 
     </div>
   );

@@ -26,6 +26,13 @@ const ticketSchema = new mongoose.Schema(
       ref: "User"
     },
 
+    // Admin who assigned the ticket
+    assignedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null
+    },
+
     title: {
       type: String,
       required: true
@@ -36,19 +43,18 @@ const ticketSchema = new mongoose.Schema(
       required: true
     },
 
-    // User ki fault report ke time wali image
+    // Original fault image
     proofImage: {
       type: String,
       required: true
     },
 
-    // Repair ke time
-    // Ye automatically proofImage ke equal rahegi
+    // Image before repair
     beforeRepairImage: {
       type: String
     },
 
-    // Technician repair ke baad ye image upload karega
+    // Image after repair
     afterRepairImage: {
       type: String
     },
@@ -109,6 +115,35 @@ const ticketSchema = new mongoose.Schema(
 
     resolutionNote: {
       type: String
+    },
+
+    // =========================================
+    // CUSTOMER RATING
+    // =========================================
+
+    rating: {
+      stars: {
+        type: Number,
+        min: 1,
+        max: 5
+      },
+
+      feedback: {
+        type: String,
+        maxlength: 1000,
+        default: ""
+      },
+
+      // Actual technician who completed repair
+      technician: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        default: null
+      },
+
+      ratedAt: {
+        type: Date
+      }
     }
   },
   {

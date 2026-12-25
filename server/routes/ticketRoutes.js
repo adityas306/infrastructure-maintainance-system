@@ -1,19 +1,47 @@
 const express = require("express");
+
 const Ticket = require("../models/Ticket");
 const Asset = require("../models/Asset");
 const Maintenance = require("../models/Maintenance");
 const OrganizationMember = require("../models/OrganizationMember");
+
 const { auth, allowRoles } = require("../middleware/auth");
 const upload = require("../middleware/upload");
 
+const {
+  notifyAdmins,
+  notifyUser
+} = require("../services/notificationService");
+
 const router = express.Router();
+
+
+/* =========================================================
+   HELPER FUNCTIONS
+   ========================================================= */
 
 async function populateTicket(ticket) {
   return ticket.populate([
     { path: "asset" },
     { path: "reportedBy", select: "name email" },
-    { path: "technician", select: "name email" }
+    { path: "technician", select: "name email" },
+    { path: "assignedBy", select: "name email" }
   ]);
+}
+
+function isValidObjectId(value) {
+  return /^[a-f\d]{24}$/i.test(String(value || ""));
+}
+
+function logNotificationErrors(results, label) {
+  results.forEach(result => {
+    if (result.status === "rejected") {
+      console.error(
+        `${label}:`,
+        result.reason
+      );
+    }
+  });
 }
 
 
@@ -41,10 +69,14 @@ router.get("/", auth, async (req, res) => {
       .populate("asset")
       .populate("reportedBy", "name email")
       .populate("technician", "name email")
+      .populate("assignedBy", "name email")
       .sort({ createdAt: -1 });
 
     res.json(tickets);
+
   } catch (e) {
+    console.error("Get tickets error:", e);
+
     res.status(500).json({
       message: "Unable to load tickets."
     });
@@ -76,7 +108,32 @@ router.post(
         priority
       } = req.body;
 
-      // Fault image mandatory
+      if (!isValidObjectId(assetId)) {
+        return res.status(400).json({
+          message: "Invalid asset ID."
+        });
+      }
+
+      if (!title?.trim()) {
+        return res.status(400).json({
+          message: "Ticket title is required."
+        });
+      }
+
+      if (!description?.trim()) {
+        return res.status(400).json({
+          message: "Ticket description is required."
+        });
+      }
+
+      if (
+        !["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(priority)
+      ) {
+        return res.status(400).json({
+          message: "Invalid ticket priority."
+        });
+      }
+
       if (!req.file) {
         return res.status(400).json({
           message: "Fault image is required."
@@ -112,14 +169,11 @@ router.post(
         asset: assetId,
         reportedBy: req.user.id,
 
-        title,
-        description,
+        title: title.trim(),
+        description: description.trim(),
         priority,
 
-        // User fault image
         proofImage: req.file.path,
-
-        // Initially same image as proof image
         beforeRepairImage: req.file.path,
 
         slaHours: hours,
@@ -129,12 +183,31 @@ router.post(
       asset.status = "FAULT";
       await asset.save();
 
+      // Notify all organisation admins about new ticket
+      const notificationResults = await Promise.allSettled([
+        notifyAdmins({
+          organizationId: req.user.organizationId,
+          ticket,
+          type: "NEW_TICKET",
+          title: "New Fault Reported",
+          message: `A new fault has been reported: ${ticket.title}`
+        })
+      ]);
+
+      logNotificationErrors(
+        notificationResults,
+        "New ticket notification error"
+      );
+
       res.status(201).json(
         await populateTicket(ticket)
       );
+
     } catch (e) {
-      res.status(400).json({
-        message: e.message
+      console.error("Create ticket error:", e);
+
+      res.status(500).json({
+        message: "Internal server error."
       });
     }
   }
@@ -143,6 +216,7 @@ router.post(
 
 /* =========================================================
    ASSIGN TECHNICIAN
+   ADMIN -> TECHNICIAN NOTIFICATION
    ========================================================= */
 
 router.put(
@@ -151,7 +225,25 @@ router.put(
   allowRoles("admin"),
   async (req, res) => {
     try {
+      if (!req.user.organizationId) {
+        return res.status(400).json({
+          message: "Organisation not found."
+        });
+      }
+
+      if (!isValidObjectId(req.params.id)) {
+        return res.status(400).json({
+          message: "Invalid ticket ID."
+        });
+      }
+
       const { technicianId } = req.body;
+
+      if (!isValidObjectId(technicianId)) {
+        return res.status(400).json({
+          message: "Invalid technician ID."
+        });
+      }
 
       const member = await OrganizationMember.findOne({
         organization: req.user.organizationId,
@@ -178,7 +270,19 @@ router.put(
         });
       }
 
+      if (
+        ticket.status === "RESOLVED" ||
+        ticket.status === "CLOSED"
+      ) {
+        return res.status(400).json({
+          message: "This ticket cannot be reassigned."
+        });
+      }
+
       ticket.technician = technicianId;
+
+      // Store the admin who performed this assignment
+      ticket.assignedBy = req.user.id;
 
       ticket.assignmentStatus =
         ticket.assignmentStatus === "REFUSED"
@@ -190,12 +294,32 @@ router.put(
 
       await ticket.save();
 
+      // Notify assigned technician
+      const notificationResults = await Promise.allSettled([
+        notifyUser({
+          userId: technicianId,
+          organizationId: req.user.organizationId,
+          ticket,
+          type: "TICKET_ASSIGNED",
+          title: "New Ticket Assigned",
+          message: `A new maintenance ticket has been assigned to you: ${ticket.title}`
+        })
+      ]);
+
+      logNotificationErrors(
+        notificationResults,
+        "Technician assignment notification error"
+      );
+
       res.json(
         await populateTicket(ticket)
       );
+
     } catch (e) {
-      res.status(400).json({
-        message: e.message
+      console.error("Assign technician error:", e);
+
+      res.status(500).json({
+        message: "Unable to assign technician."
       });
     }
   }
@@ -204,6 +328,7 @@ router.put(
 
 /* =========================================================
    TECHNICIAN ACCEPT / REFUSE
+   REFUSE -> SAME ASSIGNING ADMIN NOTIFICATION
    ========================================================= */
 
 router.put(
@@ -212,6 +337,18 @@ router.put(
   allowRoles("technician"),
   async (req, res) => {
     try {
+      if (!req.user.organizationId) {
+        return res.status(400).json({
+          message: "Organisation not found."
+        });
+      }
+
+      if (!isValidObjectId(req.params.id)) {
+        return res.status(400).json({
+          message: "Invalid ticket ID."
+        });
+      }
+
       const { action, reason } = req.body;
 
       const ticket = await Ticket.findOne({
@@ -232,6 +369,9 @@ router.put(
         });
       }
 
+      // Remember the admin before changing ticket fields
+      const assigningAdminId = ticket.assignedBy;
+
       if (action === "ACCEPT") {
         ticket.assignmentStatus = "ACCEPTED";
         ticket.status = "IN_PROGRESS";
@@ -246,27 +386,60 @@ router.put(
           });
         }
 
+        if (reason.trim().length > 1000) {
+          return res.status(400).json({
+            message: "Refusal reason is too long."
+          });
+        }
+
         ticket.assignmentStatus = "REFUSED";
         ticket.status = "OPEN";
         ticket.refusalReason = reason.trim();
+
+        // Remove technician, but preserve assignedBy
         ticket.technician = null;
       }
 
       else {
         return res.status(400).json({
-          message:
-            "Action must be ACCEPT or REFUSE."
+          message: "Action must be ACCEPT or REFUSE."
         });
       }
 
       await ticket.save();
 
+      // Notify only the admin who assigned this ticket
+      if (
+        action === "REFUSE" &&
+        assigningAdminId
+      ) {
+        const notificationResults = await Promise.allSettled([
+          notifyUser({
+            userId: assigningAdminId,
+            organizationId: req.user.organizationId,
+            ticket,
+            type: "ASSIGNMENT_REFUSED",
+            title: "Ticket Assignment Refused",
+            message:
+              `Technician refused ticket "${ticket.title}". Reason: ${ticket.refusalReason}`
+          })
+        ]);
+
+        logNotificationErrors(
+          notificationResults,
+          "Assignment refusal notification error"
+        );
+      }
+
       res.json(
         await populateTicket(ticket)
       );
+
     } catch (e) {
-      res.status(400).json({
-        message: e.message
+      console.error("Assignment response error:", e);
+
+      res.status(500).json({
+        message: "Unable to process assignment response."
       });
     }
   }
@@ -275,21 +448,28 @@ router.put(
 
 /* =========================================================
    UPDATE STATUS
-   =========================================================
-   
-   RESOLVED is intentionally NOT handled here.
-   Technician must use /repair so that
-   after-repair image is mandatory.
    ========================================================= */
 
 router.put(
   "/:id/status",
   auth,
+  allowRoles("admin", "technician"),
   async (req, res) => {
     try {
+      if (!req.user.organizationId) {
+        return res.status(400).json({
+          message: "Organisation not found."
+        });
+      }
+
+      if (!isValidObjectId(req.params.id)) {
+        return res.status(400).json({
+          message: "Invalid ticket ID."
+        });
+      }
+
       const { status } = req.body;
 
-      // RESOLVED is handled by /repair
       if (!["IN_PROGRESS", "CLOSED"].includes(status)) {
         return res.status(400).json({
           message:
@@ -300,7 +480,7 @@ router.put(
       const ticket = await Ticket.findOne({
         _id: req.params.id,
         organization: req.user.organizationId
-      }).populate("asset");
+      });
 
       if (!ticket) {
         return res.status(404).json({
@@ -308,21 +488,31 @@ router.put(
         });
       }
 
+      // Technician can only update assigned tickets
       if (
         req.user.role === "technician" &&
-        String(ticket.technician?._id || ticket.technician) !==
-          String(req.user.id)
+        String(ticket.technician) !== String(req.user.id)
       ) {
         return res.status(403).json({
           message: "This ticket is not assigned to you."
         });
       }
 
+      // Technician must accept assignment first
       if (
         req.user.role === "technician" &&
-        status === "IN_PROGRESS"
+        status === "IN_PROGRESS" &&
+        ticket.assignmentStatus !== "ACCEPTED"
       ) {
-        ticket.assignmentStatus = "ACCEPTED";
+        return res.status(403).json({
+          message: "Accept the assignment first."
+        });
+      }
+
+      if (ticket.status === "RESOLVED") {
+        return res.status(400).json({
+          message: "Resolved tickets cannot be updated."
+        });
       }
 
       ticket.status = status;
@@ -332,9 +522,12 @@ router.put(
       res.json(
         await populateTicket(ticket)
       );
+
     } catch (e) {
-      res.status(400).json({
-        message: e.message
+      console.error("Update status error:", e);
+
+      res.status(500).json({
+        message: "Unable to update ticket status."
       });
     }
   }
@@ -343,12 +536,7 @@ router.put(
 
 /* =========================================================
    COMPLETE REPAIR
-   =========================================================
-   
-   Technician must upload AFTER repair image.
-   
-   BEFORE image = original user fault image.
-   AFTER image = technician uploaded image.
+   TECHNICIAN -> ASSIGNING ADMIN + REPORTING USER
    ========================================================= */
 
 router.put(
@@ -364,11 +552,15 @@ router.put(
         });
       }
 
-      // After repair image is mandatory
+      if (!isValidObjectId(req.params.id)) {
+        return res.status(400).json({
+          message: "Invalid ticket ID."
+        });
+      }
+
       if (!req.file) {
         return res.status(400).json({
-          message:
-            "After-repair image is required."
+          message: "After-repair image is required."
         });
       }
 
@@ -376,6 +568,30 @@ router.put(
         repairDate,
         repairNote
       } = req.body;
+
+      if (
+        repairNote &&
+        typeof repairNote !== "string"
+      ) {
+        return res.status(400).json({
+          message: "Invalid repair note."
+        });
+      }
+
+      if (repairNote && repairNote.length > 1000) {
+        return res.status(400).json({
+          message: "Repair note cannot exceed 1000 characters."
+        });
+      }
+
+      if (
+        repairDate &&
+        Number.isNaN(new Date(repairDate).getTime())
+      ) {
+        return res.status(400).json({
+          message: "Invalid repair date."
+        });
+      }
 
       const ticket = await Ticket.findOne({
         _id: req.params.id,
@@ -387,6 +603,12 @@ router.put(
         return res.status(404).json({
           message:
             "Ticket not found or this ticket is not assigned to you."
+        });
+      }
+
+      if (!ticket.asset) {
+        return res.status(404).json({
+          message: "Associated asset not found."
         });
       }
 
@@ -404,70 +626,270 @@ router.put(
         });
       }
 
-      /*
-       * BEFORE REPAIR
-       * Automatically use the original
-       * fault-report image.
-       */
-      ticket.beforeRepairImage =
-        ticket.proofImage;
+      // Preserve original fault image
+      ticket.beforeRepairImage = ticket.proofImage;
 
-      /*
-       * AFTER REPAIR
-       * Image uploaded by technician.
-       */
-      ticket.afterRepairImage =
-        req.file.path;
+      // Save after-repair image
+      ticket.afterRepairImage = req.file.path;
 
-      ticket.repairDate =
-        repairDate
-          ? new Date(repairDate)
-          : new Date();
+      ticket.repairDate = repairDate
+        ? new Date(repairDate)
+        : new Date();
 
-      ticket.repairNote =
-        repairNote?.trim() || "";
+      ticket.repairNote = repairNote?.trim() || "";
 
       ticket.resolutionNote =
         ticket.repairNote ||
         "Repair completed successfully.";
 
       ticket.resolvedAt = new Date();
-
       ticket.status = "RESOLVED";
 
-      // Asset becomes working again
-      if (ticket.asset) {
-        ticket.asset.status = "WORKING";
-        await ticket.asset.save();
-      }
+      // Update asset status
+      ticket.asset.status = "WORKING";
+      await ticket.asset.save();
 
-      /*
-       * Maintenance history record
-       */
+      // Create maintenance history
       await Maintenance.create({
         organization: req.user.organizationId,
         asset: ticket.asset._id,
         ticket: ticket._id,
         technician: req.user.id,
         action: "REPAIR",
-        note:
-          ticket.repairNote ||
-          "Repair completed"
+        note: ticket.repairNote || "Repair completed"
       });
 
       await ticket.save();
 
+      // Notify only the admin who assigned this ticket
+      const notificationPromises = [];
+
+      if (ticket.assignedBy) {
+        notificationPromises.push(
+          notifyUser({
+            userId: ticket.assignedBy,
+            organizationId: req.user.organizationId,
+            ticket,
+            type: "TICKET_COMPLETED",
+            title: "Maintenance Work Completed",
+            message:
+              `Technician has successfully completed the maintenance work for ticket: ${ticket.title}`
+          })
+        );
+      }
+
+      // Notify original fault reporter for rating
+      notificationPromises.push(
+        notifyUser({
+          userId: ticket.reportedBy,
+          organizationId: req.user.organizationId,
+          ticket,
+          type: "RATING_REQUEST",
+          title: "Rate Your Maintenance Service",
+          message:
+            `Your reported fault "${ticket.title}" has been resolved. Please share your feedback.`
+        })
+      );
+
+      const notificationResults = await Promise.allSettled(
+        notificationPromises
+      );
+
+      logNotificationErrors(
+        notificationResults,
+        "Repair notification error"
+      );
+
       res.json(
         await populateTicket(ticket)
       );
+
     } catch (e) {
-      res.status(400).json({
-        message: e.message
+      console.error("Complete repair error:", e);
+
+      res.status(500).json({
+        message: "Unable to complete repair."
       });
     }
   }
 );
 
+
+/* =========================================================
+   SUBMIT TICKET RATING
+   ORIGINAL REPORTER ONLY
+   ONE RATING PER TICKET
+   ACTUAL TECHNICIAN ATTRIBUTION
+   ========================================================= */
+
+router.post(
+  "/:id/rating",
+  auth,
+  allowRoles("user"),
+  async (req, res) => {
+    try {
+      if (!req.user.organizationId) {
+        return res.status(400).json({
+          message: "Organisation not found."
+        });
+      }
+
+      if (!isValidObjectId(req.params.id)) {
+        return res.status(400).json({
+          message: "Invalid ticket ID."
+        });
+      }
+
+      const { stars, feedback } = req.body;
+
+      // -----------------------------------------
+      // VALIDATE STARS
+      // -----------------------------------------
+
+      if (
+        !Number.isInteger(stars) ||
+        stars < 1 ||
+        stars > 5
+      ) {
+        return res.status(400).json({
+          message: "Rating must be between 1 and 5."
+        });
+      }
+
+      // -----------------------------------------
+      // VALIDATE FEEDBACK
+      // -----------------------------------------
+
+      if (
+        feedback !== undefined &&
+        typeof feedback !== "string"
+      ) {
+        return res.status(400).json({
+          message: "Invalid feedback."
+        });
+      }
+
+      const cleanFeedback = (feedback || "").trim();
+
+      if (cleanFeedback.length > 1000) {
+        return res.status(400).json({
+          message: "Feedback cannot exceed 1000 characters."
+        });
+      }
+
+      // -----------------------------------------
+      // FIND ORIGINAL REPORTER'S TICKET
+      // -----------------------------------------
+
+      const ticket = await Ticket.findOne({
+        _id: req.params.id,
+        organization: req.user.organizationId,
+        reportedBy: req.user.id
+      });
+
+      if (!ticket) {
+        return res.status(404).json({
+          message: "Ticket not found."
+        });
+      }
+
+      // -----------------------------------------
+      // ONLY RESOLVED TICKETS CAN BE RATED
+      // -----------------------------------------
+
+      if (ticket.status !== "RESOLVED") {
+        return res.status(400).json({
+          message: "Only resolved tickets can be rated."
+        });
+      }
+
+      // -----------------------------------------
+      // VERIFY ACTUAL TECHNICIAN
+      // -----------------------------------------
+
+      if (!ticket.technician) {
+        return res.status(400).json({
+          message:
+            "Technician information is unavailable for this ticket."
+        });
+      }
+
+      // -----------------------------------------
+      // ATOMIC RATING SUBMISSION
+      // Prevents duplicate ratings even when
+      // multiple requests arrive simultaneously.
+      // -----------------------------------------
+
+      const updatedTicket = await Ticket.findOneAndUpdate(
+        {
+          _id: req.params.id,
+          organization: req.user.organizationId,
+          reportedBy: req.user.id,
+          status: "RESOLVED",
+
+          $or: [
+            {
+              "rating.stars": {
+                $exists: false
+              }
+            },
+            {
+              "rating.stars": null
+            }
+          ]
+        },
+
+        {
+          $set: {
+            "rating.stars": stars,
+            "rating.feedback": cleanFeedback,
+
+            // Actual technician who completed repair
+            "rating.technician": ticket.technician,
+
+            "rating.ratedAt": new Date()
+          }
+        },
+
+        {
+          new: true,
+          runValidators: true
+        }
+      );
+
+      // -----------------------------------------
+      // HANDLE DUPLICATE OR CONCURRENT REQUEST
+      // -----------------------------------------
+
+      if (!updatedTicket) {
+        return res.status(409).json({
+          message:
+            "You have already rated this ticket or it is no longer eligible for rating."
+        });
+      }
+
+      // -----------------------------------------
+      // SUCCESS RESPONSE
+      // -----------------------------------------
+
+      return res.status(200).json({
+        message: "Thank you for your feedback!",
+
+        rating: updatedTicket.rating
+      });
+
+    } catch (error) {
+      console.error(
+        "Rating submission error:",
+        error
+      );
+
+      return res.status(500).json({
+        message: "Unable to submit rating."
+      });
+    }
+  }
+);
 
 /* =========================================================
    MAINTENANCE HISTORY
@@ -478,6 +900,29 @@ router.get(
   auth,
   async (req, res) => {
     try {
+      if (!req.user.organizationId) {
+        return res.status(400).json({
+          message: "Organisation not found."
+        });
+      }
+
+      if (!isValidObjectId(req.params.assetId)) {
+        return res.status(400).json({
+          message: "Invalid asset ID."
+        });
+      }
+
+      const asset = await Asset.findOne({
+        _id: req.params.assetId,
+        organization: req.user.organizationId
+      });
+
+      if (!asset) {
+        return res.status(404).json({
+          message: "Asset not found."
+        });
+      }
+
       const records = await Maintenance.find({
         organization: req.user.organizationId,
         asset: req.params.assetId
@@ -486,10 +931,12 @@ router.get(
         .sort({ createdAt: -1 });
 
       res.json(records);
+
     } catch (e) {
+      console.error("Maintenance history error:", e);
+
       res.status(500).json({
-        message:
-          "Unable to load maintenance history."
+        message: "Unable to load maintenance history."
       });
     }
   }
